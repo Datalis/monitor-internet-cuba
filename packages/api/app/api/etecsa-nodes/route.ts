@@ -11,6 +11,11 @@ const NODES = [
 ];
 
 export async function GET(req: NextRequest) {
+  // En pausa mientras ETECSA bloquee el VPS; los datos historicos se conservan
+  if (process.env.ETECSA_NODES_ENABLED !== 'true') {
+    return NextResponse.json({ enabled: false, nodes: [] });
+  }
+
   const hours = Math.min(parseInt(req.nextUrl.searchParams.get('hours') || '24') || 24, 720);
   const since = new Date(Date.now() - hours * 60 * 60 * 1000);
 
@@ -45,5 +50,5 @@ export async function GET(req: NextRequest) {
     };
   });
 
-  return NextResponse.json({ hours, nodes });
+  return NextResponse.json({ enabled: true, hours, nodes });
 }

@@ -7,6 +7,9 @@ import { collectCloudflare } from './collectors/cloudflare.js';
 import { collectMlab } from './collectors/mlab.js';
 import { collectEtecsaNodes } from './collectors/etecsa-nodes.js';
 import { collectOpenCellid } from './collectors/opencellid.js';
+// Nodos de ETECSA en pausa: desde el 22-10-2026 bloquean la IP del VPS.
+// Se reactiva con ETECSA_NODES_ENABLED=true en .env
+const ETECSA_NODES_ENABLED = process.env.ETECSA_NODES_ENABLED === 'true';
 import { generateWeeklyNote, checkAndReportOutage } from './collectors/ai-notes.js';
 
 async function main() {
@@ -20,7 +23,7 @@ async function main() {
   await runSafe('OONI', collectOoni);
   await runSafe('Cloudflare', collectCloudflare);
   await runSafe('M-Lab', collectMlab);
-  await runSafe('ETECSA Nodes', () => collectEtecsaNodes({ throughput: true }));
+  if (ETECSA_NODES_ENABLED) await runSafe('ETECSA Nodes', () => collectEtecsaNodes({ throughput: true }));
   await runSafe('OpenCelliD', collectOpenCellid);
 
   // RIPE Stat: every 5 minutes (most critical for outage detection)
@@ -36,8 +39,12 @@ async function main() {
   cron.schedule('7,22,37,52 * * * *', () => runSafe('Cloudflare', collectCloudflare));
 
   // Nodos speedtest de ETECSA: ping cada 10 min, descarga solo en la pasada de :00
-  cron.schedule('*/10 * * * *', () => runSafe('ETECSA Nodes', () =>
-    collectEtecsaNodes({ throughput: new Date().getMinutes() < 10 })));
+  if (ETECSA_NODES_ENABLED) {
+    cron.schedule('*/10 * * * *', () => runSafe('ETECSA Nodes', () =>
+      collectEtecsaNodes({ throughput: new Date().getMinutes() < 10 })));
+  } else {
+    console.log('[ETECSA] Nodes collector disabled (ETECSA_NODES_ENABLED != true)');
+  }
 
   // Celdas de ETECSA (OpenCelliD): una vez al dia, el dump se regenera de madrugada
   cron.schedule('15 4 * * *', () => runSafe('OpenCelliD', collectOpenCellid));
