@@ -49,7 +49,8 @@ export async function generateNote(type = 'weekly', outageContext = null) {
     }
 
     // Fix markdown **bold** → Slack *bold*
-    const content = rawContent.replace(/\*\*([^*]+)\*\*/g, '*$1*');
+    const fixed = rawContent.replace(/\*\*([^*]+)\*\*/g, '*$1*');
+    const content = type === 'weekly' ? withSpeedGuide(fixed) : fixed;
 
     // Store note in DB
     const note = {
@@ -466,6 +467,23 @@ function buildOutagePrompt(data, context) {
   prompt += `*Conectividad internacional:* Visibilidad ${data.bgp.avg != null ? (data.bgp.avg * 100).toFixed(1) : 'N/A'}%\n\n`;
 
   return prompt;
+}
+
+// --- Guía de unidades de velocidad ---
+// La audiencia confunde los Mbps que vende ETECSA con los MB/s que muestra el
+// navegador. Cada resumen semanal lleva esta línea fija, puesta por código y no
+// por el modelo, para que salga siempre igual.
+export const SPEED_GUIDE_URL = 'https://cubapk.com/blog/guia-cubana-velocidad-internet';
+export const SPEED_GUIDE_LINE = `*¿Mbps o MB/s?* ETECSA vende la velocidad en megabits (Mbps), pero el navegador muestra megabytes (MB/s), una cifra ocho veces menor: con 4 Mbps se descarga a unos 500 KB/s. Guía para entenderlo: ${SPEED_GUIDE_URL}`;
+
+/** Inserta la línea de la guía antes de la firma; si no hay firma, al final. */
+export function withSpeedGuide(content) {
+  if (content.includes(SPEED_GUIDE_URL)) return content;
+  const lines = content.trimEnd().split('\n');
+  const sig = lines.findLastIndex((l) => /Cuba Internet Monitor/i.test(l));
+  if (sig === -1) return `${lines.join('\n')}\n\n${SPEED_GUIDE_LINE}`;
+  const before = lines.slice(0, sig).join('\n').trimEnd();
+  return `${before}\n\n${SPEED_GUIDE_LINE}\n\n${lines.slice(sig).join('\n')}`;
 }
 
 // --- Slack delivery via Bot API ---
