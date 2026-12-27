@@ -1,0 +1,141 @@
+# Stack de Docker Swarm del Monitor de Internet Cuba. Se despliega con ./deploy.sh,
+# que carga el .env e interpola las variables (ver .env.example y README.md).
+#
+#  - En swarm no hay depends_on: etl y web-api reintentan sin limite hasta que
+#    monitor-mongo este listo.
+#  - monitor-mongo y etl nunca pueden tener dos replicas a la vez (mismo directorio de
+#    datos / tareas programadas dentro del proceso): replicas 1 y stop-first.
+#  - web-api guarda estado en memoria: mantener una replica.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  monitor-mongo:
+    image: ${MONGO_IMAGE:-mongo:7.0.30}
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.5"]
+    environment:
+      MONGO_INITDB_DATABASE: cuba_monitor
+    volumes:
+      - ${DB_DIR}/mongo:/data/db
+      # Solo se usa en el primer arranque, con el directorio de datos vacio.
+      # No montar aqui mongo/init.js: crearia `metrics` antes de restaurarla.
+      - ${STACK_DIR}/seed/mongo:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    stop_grace_period: 60s
+    healthcheck:
+      # Comprueba tambien que `metrics` existe como time-series: si la restauracion fallo,
+      # el servicio no queda sano y etl no crea una coleccion normal en una base vacia.
+      test: ["CMD", "mongosh", "cuba_monitor", "--quiet", "--eval", "quit(db.getCollectionInfos({ name: 'metrics' })[0]?.type === 'timeseries' ? 0 : 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    logging: *logging
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - ${DB_CONSTRAINT}
+      restart_policy: { condition: any, delay: 10s }
+      update_config: { parallelism: 1, order: stop-first, failure_action: pause }
+      resources:
+        limits: { cpus: "1", memory: 1G }
+        reservations: { cpus: "0.1", memory: 512M }
+
+  etl:
+    image: ${REGISTRY}/${IMAGE_PREFIX}-etl:${IMAGE_TAG}
+    init: true
+    environment:
+      NODE_ENV: production
+      MONGO_URI: mongodb://monitor-mongo:27017/cuba_monitor
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_CHANNEL_ID: ${SLACK_CHANNEL_ID:-}
+      OPENCELLID_TOKEN: ${OPENCELLID_TOKEN:-}
+      ETECSA_NODES_ENABLED: ${ETECSA_NODES_ENABLED:-false}
+    networks: [internal]
+    logging: *logging
+    deploy:
+      # 0 o 1 (ver .env.example)
+      replicas: ${ETL_REPLICAS}
+      restart_policy: { condition: any, delay: 10s }
+      update_config: { parallelism: 1, order: stop-first, failure_action: rollback }
+      rollback_config: { parallelism: 1, order: stop-first }
+      resources:
+        limits: { cpus: "0.25", memory: 256M }
+        reservations: { cpus: "0.05", memory: 64M }
+
+  web-api:
+    image: ${REGISTRY}/${IMAGE_PREFIX}-api:${IMAGE_TAG}
+    environment:
+      NODE_ENV: production
+      MONGO_URI: mongodb://monitor-mongo:27017/cuba_monitor
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-}
+      PUBLIC_API_KEYS: ${PUBLIC_API_KEYS:-}
+      PUBLIC_API_RATE_LIMIT: ${PUBLIC_API_RATE_LIMIT:-120}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN:-}
+      SLACK_CHANNEL_ID: ${SLACK_CHANNEL_ID:-}
+      ETECSA_NODES_ENABLED: ${ETECSA_NODES_ENABLED:-false}
+      IP_SALT: ${IP_SALT:-}
+    networks: [internal, traefik-proxy]
+    healthcheck:
+      # No consulta la base: un fallo de Mongo no debe reiniciar la web
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/v1/openapi.json"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging: *logging
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any, delay: 10s }
+      update_config: { parallelism: 1, order: start-first, failure_action: rollback }
+      rollback_config: { parallelism: 1, order: start-first }
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=${TRAEFIK_NETWORK}"
+        - "traefik.http.routers.internet-monitor.rule=Host(`${APP_DOMAIN}`)"
+        - "traefik.http.routers.internet-monitor.entrypoints=websecure"
+        - "traefik.http.routers.internet-monitor.tls.certresolver=leresolver"
+        - "traefik.http.routers.internet-monitor.middlewares=internet-monitor_compress"
+        - "traefik.http.middlewares.internet-monitor_compress.compress=true"
+        - "traefik.http.services.internet-monitor.loadbalancer.server.port=3000"
+      resources:
+        limits: { cpus: "0.5", memory: 512M }
+        reservations: { cpus: "0.1", memory: 128M }
+
+  backup:
+    image: ${MONGO_IMAGE:-mongo:7.0.30}
+    command: ["bash", "/scripts/backup-loop.sh"]
+    environment:
+      MONGO_URI: mongodb://monitor-mongo:27017
+      BACKUP_AT: ${BACKUP_AT:-03:30}
+      KEEP_DAILY: ${KEEP_DAILY:-30}
+      KEEP_MONTHLY: ${KEEP_MONTHLY:-24}
+    volumes:
+      - ${STACK_DIR}/scripts:/scripts:ro
+      - ${STACK_DIR}/backups:/backups
+    networks: [internal]
+    logging: *logging
+    deploy:
+      replicas: 1
+      restart_policy: { condition: any, delay: 60s }
+      update_config: { parallelism: 1, order: stop-first }
+      resources:
+        limits: { cpus: "0.25", memory: 256M }
+
+networks:
+  internal:
+    driver_opts:
+      com.docker.network.driver.mtu: "1450"
+  traefik-proxy:
+    external: true
+    name: ${TRAEFIK_NETWORK}

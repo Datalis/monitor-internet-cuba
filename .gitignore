@@ -8,9 +8,16 @@ node_modules/
 .env
 .env.local
 .env.*.local
+.env.bak*
+swarm/.env.*
+!swarm/.env.example
 
 # MongoDB data
 mongo/data/
+*.archive.gz
+*.dump
+swarm/data/
+swarm/backups/
 
 # OS files
 .DS_Store
