@@ -1,0 +1,59 @@
+# Construye y publica en Docker Hub las dos imagenes del stack (ver swarm/README.md).
+# Requiere los secrets DOCKERHUB_USERNAME y DOCKERHUB_TOKEN en el repositorio.
+name: Docker images
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "packages/**"
+      - ".github/workflows/docker-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  docker:
+    # workflow_dispatch permite elegir rama: solo main publica
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: api
+            image: internet-monitor-api
+          - package: etl
+            image: internet-monitor-etl
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Short SHA
+        run: echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: Build & push
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/${{ matrix.package }}
+          push: true
+          platforms: linux/amd64
+          tags: |
+            dogcalas/${{ matrix.image }}:latest
+            dogcalas/${{ matrix.image }}:sha-${{ env.SHORT_SHA }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
